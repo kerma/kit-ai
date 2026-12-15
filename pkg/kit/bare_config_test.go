@@ -14,6 +14,7 @@ import (
 func TestBareConfig_SkipsProjectConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	project := t.TempDir()
 	cfg := "model: project/should-not-load\n"
@@ -65,6 +66,7 @@ func TestBareConfig_KeepsExplicitConfigFile(t *testing.T) {
 func TestBareConfig_KeepsHomeConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if err := os.WriteFile(filepath.Join(home, ".kit.yml"), []byte("model: home/model\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

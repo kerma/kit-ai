@@ -234,7 +234,8 @@ Kit looks for configuration in the following locations (in order of priority):
 1. CLI flags
 2. Environment variables (with `KIT_` prefix)
 3. `./.kit.yml` / `./.kit.yaml` / `./.kit.json` (project-local)
-4. `~/.kit.yml` / `~/.kit.yaml` / `~/.kit.json` (global)
+4. `$XDG_CONFIG_HOME/kit/kit.yml` / `kit.yaml` / `kit.json` (global, non-hidden name in the XDG config dir; defaults to `~/.config/kit/` when `XDG_CONFIG_HOME` is unset)
+5. `~/.kit.yml` / `~/.kit.yaml` / `~/.kit.json` (legacy global fallback)
 
 ### Basic Configuration
 
