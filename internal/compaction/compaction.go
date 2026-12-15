@@ -729,10 +729,12 @@ func compactSplitTurn(
 	// Generate history summary if there are complete turns before the
 	// split. The anchored previous summary belongs with the history
 	// portion; when there is no history call it is threaded into the
-	// turn-prefix call below instead.
+	// turn-prefix call below instead. The custom instructions apply to
+	// both portions so a /compact focus directive shapes the whole
+	// summary, not just the in-progress turn.
 	if len(historyMessages) >= 2 {
 		historySummary, err = generateSummary(ctx, model,
-			serializeMessages(historyMessages), opts, "", previousSummary, onChunk)
+			serializeMessages(historyMessages), opts, customInstructions, previousSummary, onChunk)
 		if err != nil {
 			return "", fmt.Errorf("split turn history summary failed: %w", err)
 		}

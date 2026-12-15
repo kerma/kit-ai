@@ -38,7 +38,7 @@ stream: true
 | `top-k` | int | `40` | Limit top K tokens |
 | `stream` | bool | `true` | Enable streaming output |
 | `debug` | bool | `false` | Enable debug logging |
-| `compact` | bool | `false` | Enable compact output mode |
+| `auto-compact` | bool | `false` | Automatically compact (summarize) the conversation when the run nears the context window limit. Manually trigger compaction with the `/compact` command; extensions can trigger it via `ctx.Compact` and gate it via the `OnBeforeCompact` hook |
 | `system-prompt` | string | — | System prompt text or file path |
 | `max-steps` | int | `0` | Maximum agent steps (0 = unlimited) |
 | `max-subagents` | int | `10` | Maximum concurrent subagents the agent can run (0 = unlimited, -1 to disable) |

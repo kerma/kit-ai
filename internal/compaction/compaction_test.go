@@ -652,3 +652,81 @@ func TestIsProtectedMessage(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Split-turn custom instructions (focus directive threading)
+// ---------------------------------------------------------------------------
+
+// recordingModel is a fantasy.LanguageModel that records every prompt it
+// receives and answers with a fixed summary. Stream errors: compaction uses
+// the non-streaming Generate path when onChunk is nil, which is how
+// compactSplitTurn is exercised below.
+type recordingModel struct {
+	prompts []string // serialised prompts, in call order
+}
+
+func (m *recordingModel) Generate(_ context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.prompts = append(m.prompts, serializeMessages(call.Prompt))
+	return &fantasy.Response{
+		Content: fantasy.ResponseContent{fantasy.TextContent{Text: "summary"}},
+	}, nil
+}
+
+func (m *recordingModel) Stream(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *recordingModel) GenerateObject(context.Context, fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *recordingModel) StreamObject(context.Context, fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *recordingModel) Provider() string { return "fake" }
+func (m *recordingModel) Model() string    { return "fake" }
+
+// splitTurnMessages builds a conversation with a clean history portion (two
+// messages) followed by a turn that starts at index 2 and is cut mid-turn at
+// index 3, so compactSplitTurn summarises the history and the turn prefix
+// separately.
+func splitTurnMessages() []fantasy.Message {
+	return []fantasy.Message{
+		makeTextMessage(fantasy.MessageRoleUser, "first user question"),
+		makeTextMessage(fantasy.MessageRoleAssistant, "first answer"),
+		makeTextMessage(fantasy.MessageRoleUser, "turn two begins here"),
+		makeTextMessage(fantasy.MessageRoleAssistant, "early work of turn two"),
+	}
+}
+
+// TestCompactSplitTurnThreadsCustomInstructions verifies that a /compact focus
+// directive reaches BOTH summary calls of a split turn: the history summary
+// and the in-progress turn prefix summary. The history call used to receive
+// an empty instruction string, so a focus directive only shaped half the
+// merged summary.
+func TestCompactSplitTurnThreadsCustomInstructions(t *testing.T) {
+	messages := splitTurnMessages()
+	const cutPoint = 3 // mid-turn: the assistant message of turn two
+	if !IsSplitTurn(messages, cutPoint) {
+		t.Fatalf("test setup: cut at %d must be mid-turn", cutPoint)
+	}
+
+	const focus = "keep all file paths"
+	model := &recordingModel{}
+	_, err := compactSplitTurn(context.Background(), model,
+		messages[:cutPoint], messages, cutPoint, CompactionOptions{}, focus, "", nil)
+	if err != nil {
+		t.Fatalf("compactSplitTurn: %v", err)
+	}
+
+	// Two generate calls: history first, then the turn prefix.
+	if len(model.prompts) != 2 {
+		t.Fatalf("got %d summary calls, want 2 (history + turn prefix)", len(model.prompts))
+	}
+	historyPrompt, turnPrefixPrompt := model.prompts[0], model.prompts[1]
+
+	if !strings.Contains(historyPrompt, "Additional instructions: "+focus) {
+		t.Errorf("history summary prompt lacks the focus directive:\n%s", historyPrompt)
+	}
+	if !strings.Contains(turnPrefixPrompt, "Additional instructions: "+focus) {
+		t.Errorf("turn prefix summary prompt lacks the focus directive:\n%s", turnPrefixPrompt)
+	}
+}
