@@ -48,6 +48,12 @@ func writeConfigFile(t *testing.T, dir, content string) string {
 // SDK path.
 func initConfigIsolated(t *testing.T) *viper.Viper {
 	t.Helper()
+	// Point XDG_CONFIG_HOME at a fresh temp dir the same way the tests pin
+	// HOME: initConfig now looks for $XDG_CONFIG_HOME/kit/kit.*, so an
+	// ambient XDG_CONFIG_HOME (the developer's own ~/.config) would leak
+	// their real config into the fixtures. XDG-specific tests drive
+	// initConfig directly instead of this helper.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	v := viper.New()
 	if err := initConfig(v, "", false, false, false); err != nil {
 		t.Fatalf("initConfig: %v", err)
@@ -462,5 +468,146 @@ func TestDeepMergeMaps(t *testing.T) {
 	// Inputs must not be modified.
 	if base["m"].(map[string]any)["y"] != 2.0 {
 		t.Errorf("deepMergeMaps mutated base: %v", base)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// XDG user config dir (issue #1: main config honoring XDG_CONFIG_HOME)
+// ---------------------------------------------------------------------------
+
+// writeXDGConfigFile writes content as the XDG user config
+// ($XDG_CONFIG_HOME/kit/kit.yml) and returns its path.
+func writeXDGConfigFile(t *testing.T, xdg, content string) string {
+	t.Helper()
+	dir := filepath.Join(xdg, "kit")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", dir, err)
+	}
+	path := filepath.Join(dir, "kit.yml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+// TestInitConfig_XDGConfigWinsOverHomeFallback confirms the main config is
+// discovered under $XDG_CONFIG_HOME/kit under the non-hidden name kit.yml and
+// takes priority over the legacy ~/.kit.yml fallback.
+func TestInitConfig_XDGConfigWinsOverHomeFallback(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Chdir(t.TempDir())
+	clearKitEnv(t)
+
+	writeConfigFile(t, home, "model: home/fallback\n")
+	writeXDGConfigFile(t, xdg, "model: xdg/model\n")
+
+	v := viper.New()
+	if err := initConfig(v, "", false, false, false); err != nil {
+		t.Fatalf("initConfig: %v", err)
+	}
+	if got := v.GetString("model"); got != "xdg/model" {
+		t.Errorf("want XDG config to win over home fallback, got model %q", got)
+	}
+}
+
+// TestInitConfig_XDGConfigUsesNonHiddenName confirms the XDG config dir uses
+// the non-hidden kit.* name only: a hidden .kit.yml in the XDG dir is not
+// read, and the legacy ~/.kit.yml fallback is used instead.
+func TestInitConfig_XDGConfigUsesNonHiddenName(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Chdir(t.TempDir())
+	clearKitEnv(t)
+
+	writeConfigFile(t, home, "model: home/fallback\n")
+	// A hidden .kit.yml under the XDG dir: ignore it.
+	hidden := filepath.Join(xdg, "kit", ".kit.yml")
+	if err := os.MkdirAll(filepath.Dir(hidden), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hidden, []byte("model: xdg/hidden\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	v := viper.New()
+	if err := initConfig(v, "", false, false, false); err != nil {
+		t.Fatalf("initConfig: %v", err)
+	}
+	if got := v.GetString("model"); got != "home/fallback" {
+		t.Errorf("want hidden XDG config to be ignored in favour of home fallback, got model %q", got)
+	}
+}
+
+// TestInitConfig_HomeConfigStillWorksWithoutXDG confirms that with
+// XDG_CONFIG_HOME unset the legacy ~/.kit.yml fallback is still discovered.
+func TestInitConfig_HomeConfigStillWorksWithoutXDG(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Chdir(t.TempDir())
+	clearKitEnv(t)
+
+	writeConfigFile(t, home, "model: home/only\n")
+
+	v := viper.New()
+	if err := initConfig(v, "", false, false, false); err != nil {
+		t.Fatalf("initConfig: %v", err)
+	}
+	if got := v.GetString("model"); got != "home/only" {
+		t.Errorf("want home config to load when XDG unset, got model %q", got)
+	}
+}
+
+// TestInitConfig_XDGConfigAlone loads a config that exists only in the XDG
+// dir (no ~/.kit.yml, no project config).
+func TestInitConfig_XDGConfigAlone(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Chdir(t.TempDir())
+	clearKitEnv(t)
+
+	writeXDGConfigFile(t, xdg, "model: xdg/only\n")
+
+	v := viper.New()
+	if err := initConfig(v, "", false, false, false); err != nil {
+		t.Fatalf("initConfig: %v", err)
+	}
+	if got := v.GetString("model"); got != "xdg/only" {
+		t.Errorf("want XDG config to load alone, got model %q", got)
+	}
+}
+
+// TestInitConfig_XDGConfigMerges confirms the three-way merge: home, XDG and
+// project all load, the project file wins scalars, the XDG file beats the
+// home file, and a key present only in the home file survives.
+func TestInitConfig_XDGConfigMerges(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	proj := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Chdir(proj)
+	clearKitEnv(t)
+
+	writeConfigFile(t, home, "model: home/model\ntop-p: 0.1\n")
+	writeXDGConfigFile(t, xdg, "model: xdg/model\n")
+	writeConfigFile(t, proj, "model: project/model\n")
+
+	v := viper.New()
+	if err := initConfig(v, "", false, false, false); err != nil {
+		t.Fatalf("initConfig: %v", err)
+	}
+	if got := v.GetString("model"); got != "project/model" {
+		t.Errorf("want project model to win, got %q", got)
+	}
+	if got := v.GetFloat64("top-p"); got != 0.1 {
+		t.Errorf("want home top-p to survive the merge, got %v", got)
 	}
 }
