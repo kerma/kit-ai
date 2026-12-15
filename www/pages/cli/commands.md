@@ -248,7 +248,7 @@ These commands are available inside the Kit TUI during an interactive session:
 | `/connect [provider]` | Add an API key for a provider. Opens a searchable provider list, then a masked key input. The key is saved to the credentials file and the active model is reconnected when it belongs to that provider. `/connect groq` skips the list. Alias: `/login`. |
 | `/theme [name]` | Switch color theme. Running with no argument opens a modal picker showing every built-in and user theme. |
 | `/thinking [level]` | Set thinking level. Running with no argument opens a modal picker showing only the levels the current model accepts; passing a model-specific effort switches directly, reporting any substitution. Catalog choices can include `xhigh`, `max`, and future names. `off` omits effort; `none` is literal. |
-| `/compact [focus]` | Summarize older messages to free context |
+| `/compact [focus]` | Summarize older messages to free context. An optional `focus` instruction is appended to the summarisation prompt, e.g. `/compact keep all file paths`, so the summary emphasizes what you ask for rather than using the default focus. |
 | `/subagents` | Open the [read-only subagent inspector](/advanced/subagents#inspecting-subagent-conversations) on the newest retained run. Use `Ctrl+Alt+A` to pick a run. Replaces `/subagent-sessions` and `/agents`; extensions cannot override this command. |
 | `/kill-subagent` | Open a picker of the running subagents and stop the selected one. The parent agent is told that the user killed it. Alias: `/ks`. |
 | `/clear` | Clear conversation |

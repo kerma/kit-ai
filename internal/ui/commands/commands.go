@@ -65,7 +65,7 @@ var SlashCommands = []SlashCommand{
 	},
 	{
 		Name:        "/compact",
-		Description: "Summarise older messages to free context space",
+		Description: "Summarise older messages to free context space (optionally add focus instructions, e.g. \"/compact keep all file paths\")",
 		Category:    "System",
 		Aliases:     []string{"/co"},
 	},
