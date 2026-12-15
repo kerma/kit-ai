@@ -10,29 +10,25 @@ import (
 	"strings"
 
 	"github.com/mark3labs/kit/internal/config"
-
+	"github.com/mark3labs/kit/internal/core"
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
-// defaultSystemPrompt is the built-in system prompt used when no custom
-// prompt is configured. It describes the available core tools and provides
-// usage guidelines.
-//
-// NOTE: Keep this in sync with the CLI default in cmd/root.go (search for
-// defaultSystemPrompt or system-prompt flag default). Changes here should
-// generally be reflected there, and vice versa.
-const defaultSystemPrompt = `You are an expert coding assistant operating inside kit, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.
+// defaultSystemPromptHead is the built-in default system prompt up to and
+// including the "Available tools:" line. The tool lines themselves are
+// generated from the enabled core tools (see defaultSystemPromptWithTools);
+// defaultSystemPrompt assembles head + a representative static list + tail so
+// that the constant stays a single self-contained string for identity checks.
+const defaultSystemPromptHead = `You are an expert coding assistant operating inside kit, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.
 
 Available tools:
-- read: Read file or directory contents (supports pagination via offset/limit)
-- write: Create or overwrite files
-- edit: Make surgical edits to files (find exact text and replace)
-- shell: Execute commands through the configured shell (bash by default), with timeout support
-- grep: Search file contents using regex patterns (respects .gitignore)
-- find: Search for files by glob pattern (respects .gitignore)
-- ls: List directory contents
+`
 
+// defaultSystemPromptTail is everything after the tool list: the note about
+// MCP/extension tools and the fixed guidelines. It is shared by the static
+// default and every dynamically generated tool list.
+const defaultSystemPromptTail = `
 In addition to the tools above, you may have access to other custom tools from MCP servers and extensions.
 
 Guidelines:
@@ -43,6 +39,72 @@ Guidelines:
 - When summarizing your actions, output plain text directly - do NOT use cat or the shell tool to display what you did
 - Be concise in your responses
 - Show file paths clearly when working with files`
+
+// defaultSystemPrompt is the built-in default system prompt composed with the
+// default core tool set. It is the identity value used to detect whether the
+// user replaced the built-in prompt (see buildSystemPrompt): whenever the
+// configured system prompt equals this constant, Kit regenerates the
+// "Available tools" block from the tools actually enabled, so a tool removed
+// via exclude-core-tools is not advertised as available.
+//
+// NOTE: Keep the representative list below in sync with core.DefaultCoreToolNames.
+const defaultSystemPrompt = defaultSystemPromptHead + `- read: Read file or directory contents (supports pagination via offset/limit)
+- write: Create or overwrite files
+- edit: Make surgical edits to files (find exact text and replace)
+- shell: Execute commands through the configured shell (bash by default), with timeout support
+- grep: Search file contents using regex patterns (respects .gitignore)
+- find: Search for files by glob pattern (respects .gitignore)
+- ls: List directory contents` + defaultSystemPromptTail
+
+// defaultSystemPromptWithTools renders the built-in default prompt with the
+// "Available tools" block generated from toolList, the names of the enabled
+// core tools. Each line is "- name: summary", where summary is the tool's own
+// first sentence from its real description, so the list cannot drift from the
+// tools the agent actually registers. An empty toolList falls back to the
+// default core tool set.
+func defaultSystemPromptWithTools(toolList []string) string {
+	if len(toolList) == 0 {
+		toolList = core.DefaultCoreToolNames()
+	}
+	var b strings.Builder
+	b.WriteString(defaultSystemPromptHead)
+	for _, name := range toolList {
+		fmt.Fprintf(&b, "- %s: %s\n", name, coreToolSummary(name))
+	}
+	b.WriteString(defaultSystemPromptTail)
+	return b.String()
+}
+
+// coreToolSummary returns a one-line summary of a core tool: the first
+// sentence of the tool's real description, or the tool name when the tool
+// cannot be constructed or its description is empty.
+func coreToolSummary(name string) string {
+	tools := core.ListedTools([]string{name})
+	if len(tools) == 0 {
+		return "Available."
+	}
+	desc := strings.TrimSpace(tools[0].Info().Description)
+	if desc == "" {
+		return "Available."
+	}
+	return firstSentence(desc)
+}
+
+// firstSentence returns the text up to the first sentence-ending period: a
+// period followed by a space, a newline, or the end of the string. Tool
+// descriptions are the only input, and none begin with an abbreviation
+// ("e.g.", "i.e.", "St."), so this simple rule is exact for them.
+func firstSentence(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '.' {
+			continue
+		}
+		if i+1 >= len(s) || s[i+1] == ' ' || s[i+1] == '\n' {
+			return strings.TrimSpace(s[:i+1])
+		}
+	}
+	return strings.TrimSpace(s)
+}
 
 // sdkDefaultMaxTokens is the last-resort ceiling applied when the SDK caller
 // has not configured max-tokens via Options, env, config, or a per-model
