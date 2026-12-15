@@ -50,7 +50,7 @@ func TestSetModelPerModelPrompt(t *testing.T) {
 		t.Fatalf("SetModel(%s): %v", testCatalogModel, err)
 	}
 	prompt, _ := k.agentSnapshotForTest()
-	if !strings.Contains(prompt, perModel) || strings.Contains(prompt, defaultSystemPrompt) {
+	if !strings.Contains(prompt, perModel) || strings.Contains(prompt, defaultSystemPromptHead) {
 		t.Fatalf("prompt after the switch to %s: want the per-model prompt instead of the default:\n%s", testCatalogModel, prompt)
 	}
 
@@ -69,7 +69,7 @@ func TestSetModelPerModelPrompt(t *testing.T) {
 		t.Fatalf("SetModel(openai/gpt-4o-mini): %v", err)
 	}
 	prompt, _ = k.agentSnapshotForTest()
-	if strings.Contains(prompt, perModel) || !strings.Contains(prompt, defaultSystemPrompt) {
+	if strings.Contains(prompt, perModel) || !strings.Contains(prompt, defaultSystemPromptHead) {
 		t.Errorf("prompt after the switch back: want the default instead of the per-model prompt:\n%s", prompt)
 	}
 	if !strings.Contains(prompt, marker) {
@@ -95,7 +95,7 @@ func TestSetModelEmptyPerModelPrompt(t *testing.T) {
 	if err := k.SetModel(context.Background(), testCatalogModel); err != nil {
 		t.Fatalf("SetModel(%s): %v", testCatalogModel, err)
 	}
-	if prompt, _ := k.agentSnapshotForTest(); strings.Contains(prompt, defaultSystemPrompt) {
+	if prompt, _ := k.agentSnapshotForTest(); strings.Contains(prompt, defaultSystemPromptHead) {
 		t.Errorf("prompt still contains the built-in default; the empty per-model prompt must replace it:\n%s", prompt)
 	}
 }
@@ -120,8 +120,13 @@ func TestBuildSystemPromptKeepsGlobalBase(t *testing.T) {
 	if rc.basePrompt != perModel {
 		t.Errorf("basePrompt = %q, want the per-model prompt", rc.basePrompt)
 	}
-	if rc.globalBasePrompt != defaultSystemPrompt {
-		t.Errorf("globalBasePrompt = %q, want the built-in default", rc.globalBasePrompt)
+	// The global base is the tool-aware regenerated default (head + enabled
+	// tools + tail), not the raw identity constant.
+	if rc.globalBasePrompt == defaultSystemPrompt {
+		t.Errorf("globalBasePrompt = the raw identity constant; want the tool-aware default")
+	}
+	if !strings.HasPrefix(rc.globalBasePrompt, defaultSystemPromptHead) {
+		t.Errorf("globalBasePrompt = %q, want the built-in default head", rc.globalBasePrompt)
 	}
 }
 

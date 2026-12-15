@@ -277,7 +277,9 @@ func loadProjectResources(v *viper.Viper, opts *Options, rc *resolvedConfig) err
 
 // buildSystemPrompt composes the system prompt with runtime context (base
 // prompt + AGENTS.md context + skills metadata + date/cwd) and writes it back
-// to the store. It must run after loadProjectResources.
+// to the store. It must run after loadProjectResources and after the enabled
+// core tool list has been resolved into rc.toolList (so the built-in default's
+// "Available tools" block reflects the tools actually enabled).
 //
 // If the configured model has a per-model system prompt (via modelSettings or
 // customModels params) and the user hasn't explicitly set system-prompt, the
@@ -303,6 +305,15 @@ func buildSystemPrompt(v *viper.Viper, opts *Options, rc *resolvedConfig) {
 	rc.hasCustomSystemPrompt = userSetSystemPrompt
 	if rc.hasCustomSystemPrompt {
 		rc.systemPromptSource = rawPromptInput
+	}
+
+	// When the built-in default is in use, regenerate the "Available
+	// tools" block from the tools actually enabled, so a tool removed via
+	// exclude-core-tools (or replaced by Options.CoreToolList) is not
+	// advertised as available. The constant stays the identity check above;
+	// only the rendered text is replaced.
+	if !userSetSystemPrompt && basePrompt == defaultSystemPrompt {
+		basePrompt = defaultSystemPromptWithTools(rc.toolList)
 	}
 	// A model switch picks the base prompt again, starting from this one.
 	rc.globalBasePrompt = basePrompt
@@ -364,11 +375,47 @@ func resolveConfig(opts *Options, providers map[string]ProviderFactory, decision
 	if err := loadProjectResources(v, opts, rc); err != nil {
 		return nil, nil, err
 	}
+	// Resolve the enabled core tool list (and code mode) before the system
+	// prompt is composed, so the built-in default's "Available tools" block
+	// reflects the tools actually enabled (e.g. exclude-core-tools).
+	if err := resolveToolConfig(v, opts, rc); err != nil {
+		return nil, nil, err
+	}
 	buildSystemPrompt(v, opts, rc)
 	if err := resolveModelConfig(v, opts, providers, rc); err != nil {
 		return nil, nil, err
 	}
 	return v, rc, nil
+}
+
+// resolveToolConfig computes the enabled core tool list (rc.toolList) and the
+// code mode config (rc.codeMode) from Options and the store. It runs before
+// buildSystemPrompt so the prompt can advertise the tools that will actually
+// be registered, and its results are reused by resolveModelConfig.
+func resolveToolConfig(v *viper.Viper, opts *Options, rc *resolvedConfig) error {
+	toolList := opts.CoreToolList
+	if toolList == nil {
+		var err error
+		toolList, err = FilterCoreToolNames(v.GetStringSlice("include-core-tools"), v.GetStringSlice("exclude-core-tools"))
+		if err != nil {
+			return err
+		}
+	}
+	rc.toolList = handleCoreToolList(toolList, opts.DisableCoreTools || v.GetBool("no-core-tools"))
+
+	codeModeEnabled, codeModeCfg, err := resolveCodeMode(opts, v)
+	if err != nil {
+		return err
+	}
+	rc.codeMode = codeModeCfg
+	// Default enablement must not bypass an explicit tool selection or disable
+	// all core tools. An explicit enable still permits code mode with MCP only.
+	explicitCodeMode := (v.IsSet("codemode.enabled") && v.GetBool("codemode.enabled")) ||
+		(opts.CodeMode != nil && opts.CodeMode.Enabled)
+	if !codeModeEnabled || explicitCodeMode {
+		rc.toolList = withCodeModeTool(rc.toolList, codeModeEnabled)
+	}
+	return nil
 }
 
 // perModelSystemPrompt returns the per-model system prompt configured for the
@@ -444,27 +491,9 @@ func resolveModelConfig(v *viper.Viper, opts *Options, providers map[string]Prov
 	rc.debug = v.GetBool("debug")
 	rc.noExtensions = opts.NoExtensions || v.GetBool("no-extensions")
 
-	toolList := opts.CoreToolList
-	if toolList == nil {
-		toolList, err = FilterCoreToolNames(v.GetStringSlice("include-core-tools"), v.GetStringSlice("exclude-core-tools"))
-		if err != nil {
-			return err
-		}
-	}
-	rc.toolList = handleCoreToolList(toolList, opts.DisableCoreTools || v.GetBool("no-core-tools"))
-
-	codeModeEnabled, codeModeCfg, err := resolveCodeMode(opts, v)
-	if err != nil {
-		return err
-	}
-	rc.codeMode = codeModeCfg
-	// Default enablement must not bypass an explicit tool selection or disable
-	// all core tools. An explicit enable still permits code mode with MCP only.
-	explicitCodeMode := (v.IsSet("codemode.enabled") && v.GetBool("codemode.enabled")) ||
-		(opts.CodeMode != nil && opts.CodeMode.Enabled)
-	if !codeModeEnabled || explicitCodeMode {
-		rc.toolList = withCodeModeTool(rc.toolList, codeModeEnabled)
-	}
+	// rc.toolList and rc.codeMode were resolved earlier by resolveToolConfig,
+	// which runs before buildSystemPrompt so the prompt's "Available tools"
+	// block reflects the enabled tools. Do not recompute them here.
 
 	rc.maxSteps = v.GetInt("max-steps")
 	rc.maxSubagents = v.GetInt("max-subagents")

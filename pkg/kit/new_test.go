@@ -61,6 +61,83 @@ func TestPerModelSystemPromptEmptyFileReplacesDefault(t *testing.T) {
 	}
 }
 
+// TestDefaultPromptReflectsEnabledTools verifies that the built-in default
+// system prompt advertises exactly the tools that are actually enabled: a tool
+// removed via exclude-core-tools (or Options.CoreToolList) is not listed as
+// available, and the default set is listed with real descriptions.
+func TestDefaultPromptReflectsEnabledTools(t *testing.T) {
+	// Excluding shell: the generated default must not advertise it, while
+	// the default head and tail (guidelines) are preserved.
+	v := viper.New()
+	v.Set("system-prompt", defaultSystemPrompt)
+	v.Set("exclude-core-tools", []string{"shell"})
+	rc := &resolvedConfig{}
+	if err := resolveToolConfig(v, &Options{}, rc); err != nil {
+		t.Fatalf("resolveToolConfig: %v", err)
+	}
+	buildSystemPrompt(v, &Options{}, rc)
+
+	prompt := rc.basePrompt
+	if !strings.HasPrefix(prompt, defaultSystemPromptHead) {
+		t.Errorf("prompt lacks the default head:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "- shell:") {
+		t.Errorf("excluded shell is still advertised:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "- read: Read the contents of a file.") {
+		t.Errorf("enabled read tool is missing from the tool list:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, defaultSystemPromptTail) {
+		t.Errorf("prompt lacks the default guidelines tail:\n%s", prompt)
+	}
+
+	// Full default set: every default core tool is listed, none missing.
+	v2 := viper.New()
+	v2.Set("system-prompt", defaultSystemPrompt)
+	rc2 := &resolvedConfig{}
+	if err := resolveToolConfig(v2, &Options{}, rc2); err != nil {
+		t.Fatalf("resolveToolConfig: %v", err)
+	}
+	buildSystemPrompt(v2, &Options{}, rc2)
+	for _, name := range rc2.toolList {
+		if !strings.Contains(rc2.basePrompt, "- "+name+":") {
+			t.Errorf("enabled tool %q missing from the default prompt:\n%s", name, rc2.basePrompt)
+		}
+	}
+}
+
+// TestDefaultSystemPromptWithToolsStandalone exercises the generator directly
+// with a custom tool set, confirming ordering and per-tool summaries.
+func TestDefaultSystemPromptWithToolsStandalone(t *testing.T) {
+	prompt := defaultSystemPromptWithTools([]string{"read", "grep"})
+	if !strings.Contains(prompt, "- read: Read the contents of a file.") {
+		t.Errorf("read summary wrong:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "- grep: Search file contents for a pattern.") {
+		t.Errorf("grep summary wrong:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "- shell:") {
+		t.Errorf("unrequested tool shell advertised:\n%s", prompt)
+	}
+}
+
+// TestFirstSentence checks the sentence-boundary split used for tool summaries.
+func TestFirstSentence(t *testing.T) {
+	cases := map[string]string{
+		"Read a file. Output is capped.":                            "Read a file.",
+		"Line one.\nLine two":                                       "Line one.",
+		"Single sentence no period":                                 "Single sentence no period",
+		"Trailing period.":                                          "Trailing period.",
+		"First. Second. Third.":                                     "First.",
+		"Spawn a subagent to perform a task autonomously.\n\nMore.": "Spawn a subagent to perform a task autonomously.",
+	}
+	for in, want := range cases {
+		if got := firstSentence(in); got != want {
+			t.Errorf("firstSentence(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestPerModelSystemPromptNotConfigured checks that the default base prompt
 // stays in place when the model has no per-model systemPrompt.
 func TestPerModelSystemPromptNotConfigured(t *testing.T) {
@@ -76,7 +153,13 @@ func TestPerModelSystemPromptNotConfigured(t *testing.T) {
 
 	rc := &resolvedConfig{}
 	buildSystemPrompt(v, &Options{}, rc)
-	if rc.basePrompt != defaultSystemPrompt {
-		t.Errorf("basePrompt = %q, want the built-in default", rc.basePrompt)
+	// The built-in default is regenerated with the enabled core tools, so it
+	// starts with the default head and lists the default tools; it is no
+	// longer byte-identical to the identity constant.
+	if rc.basePrompt == defaultSystemPrompt {
+		t.Errorf("basePrompt = the raw identity constant; want the tool-aware regenerated default")
+	}
+	if !strings.HasPrefix(rc.basePrompt, defaultSystemPromptHead) {
+		t.Errorf("basePrompt = %q, want the built-in default head", rc.basePrompt)
 	}
 }

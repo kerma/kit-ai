@@ -155,7 +155,7 @@ func TestCodeModeResolvedToolSelection(t *testing.T) {
 				v.Set(key, value)
 			}
 			rc := &resolvedConfig{}
-			if err := resolveModelConfig(v, &tc.opts, nil, rc); err != nil {
+			if err := resolveToolConfig(v, &tc.opts, rc); err != nil {
 				t.Fatal(err)
 			}
 			if got := slices.Contains(rc.toolList, CodeModeToolName); got != tc.want {
