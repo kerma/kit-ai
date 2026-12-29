@@ -27,6 +27,7 @@ import (
 	"github.com/mark3labs/kit/internal/app"
 	"github.com/mark3labs/kit/internal/auth"
 	"github.com/mark3labs/kit/internal/core"
+	"github.com/mark3labs/kit/internal/goal"
 	"github.com/mark3labs/kit/internal/message"
 	"github.com/mark3labs/kit/internal/models"
 	"github.com/mark3labs/kit/internal/osc7501"
@@ -201,6 +202,15 @@ type AppController interface {
 	// KillSubagent stops the running subagent with the given ID. Returns
 	// false when no such subagent is running. Used by /kill-subagent.
 	KillSubagent(id string) bool
+	// GoalState returns a copy of the active session's goal state, or nil
+	// when the session has no goal. A goal belongs to its session, so this
+	// changes when the session changes.
+	GoalState() *goal.State
+	// RunGoalCommand executes /goal argument text: an objective, or the
+	// control words pause, resume, or clear. The returned error is
+	// user-facing; the result carries the new goal state and the transcript
+	// notice to print.
+	RunGoalCommand(args string) (app.GoalCommandResult, error)
 }
 
 // SkillItem holds display metadata about a loaded skill for the startup
@@ -208,7 +218,7 @@ type AppController interface {
 type SkillItem struct {
 	Name        string // Skill name (e.g. "btca-cli").
 	Path        string // Absolute path to the skill file.
-	Source      string // "project" or "user" (global).
+	Source      string // "project", "user", or "mcp:<server>".
 	Description string // Short summary used in autocomplete and help.
 }
 
@@ -218,7 +228,7 @@ type SkillItem struct {
 type ExtensionItem struct {
 	Name   string // Extension display name (filename without .go extension).
 	Path   string // Absolute path to the extension's .go file.
-	Source string // "project" or "user" (global).
+	Source string // "project", "user", or "mcp:<server>".
 }
 
 // MCPPromptInfo describes an MCP prompt for display in the TUI (autocomplete,
@@ -508,9 +518,11 @@ type AppModelOptions struct {
 	SkillItems []SkillItem
 
 	// GetSkillItems, if non-nil, returns the current skill items.
-	// Called on ContentReloadEvent to refresh the skill list after a file
-	// watcher detects changes. May be nil if skill hot-reload is not needed.
+	// This reads the live catalog without reloading files.
 	GetSkillItems func() []SkillItem
+
+	// ReloadSkills reloads local files only on ContentReloadEvent.
+	ReloadSkills func() error
 
 	// ExtensionItems lists loaded extensions for the [Extensions] startup
 	// section. Each entry shows the filename of an extension that was
@@ -757,6 +769,10 @@ type AppModel struct {
 	// while closed.
 	sheet *sheetModal
 
+	// goalState is the current session's goal, shown by the status bar
+	// indicator and the goal sheet. Nil when the session has no goal.
+	goalState *goal.State
+
 	// modelName is the LLM model name shown in rendered messages.
 	modelName string
 
@@ -919,9 +935,8 @@ type AppModel struct {
 	// widget would otherwise be able to measure N lines and paint N+1.
 	renderEpoch int
 
-	// getSkillItems returns the current skill items. Used to refresh the
-	// skill list after content hot-reload. May be nil.
 	getSkillItems func() []SkillItem
+	reloadSkills  func() error
 
 	// extensionItems lists loaded extensions for the [Extensions] startup
 	// section (filenames only).
@@ -1342,11 +1357,16 @@ func NewAppModel(appCtrl AppController, opts AppModelOptions) *AppModel {
 	m.killSession = opts.KillSession
 	m.reloadExtensions = opts.ReloadExtensions
 
+	// A resumed session may carry a goal: seed the indicator from the app
+	// layer so it shows before the first goal event arrives.
+	m.goalState = appCtrl.GoalState()
+
 	// Store context/skills metadata and tool counts for startup display.
 	m.contextPaths = opts.ContextPaths
 	m.bare = opts.Bare
 	m.skillItems = opts.SkillItems
 	m.getSkillItems = opts.GetSkillItems
+	m.reloadSkills = opts.ReloadSkills
 	m.extensionItems = opts.ExtensionItems
 	m.getExtensionItems = opts.GetExtensionItems
 	m.mcpToolCount = opts.MCPToolCount
@@ -1406,16 +1426,6 @@ func NewAppModel(appCtrl AppController, opts AppModelOptions) *AppModel {
 		}
 	}
 
-	// Merge skills into autocomplete as /<name> commands (the agentskills.io
-	// user-explicit activation convention). Skills accept optional trailing
-	// args, so HasArgs is true — Enter populates the input with "/name "
-	// rather than auto-submitting. A skill whose name is already taken by a
-	// built-in command, extension command or prompt template is shadowed at
-	// dispatch time, so it is left out of the popup and logged.
-	if ic, ok := m.input.(*InputComponent); ok && len(opts.SkillItems) > 0 {
-		ic.commands = appendSkillCommands(ic.commands, opts.SkillItems)
-	}
-
 	// Merge MCP prompts into autocomplete as /<server>:<prompt> commands.
 	if ic, ok := m.input.(*InputComponent); ok && len(opts.MCPPrompts) > 0 {
 		for _, p := range opts.MCPPrompts {
@@ -1433,6 +1443,16 @@ func NewAppModel(appCtrl AppController, opts AppModelOptions) *AppModel {
 				HasArgs:     hasArgs,
 			})
 		}
+	}
+
+	// Merge skills into autocomplete as /<name> commands (the agentskills.io
+	// user-explicit activation convention). Skills accept optional trailing
+	// args, so HasArgs is true — Enter populates the input with "/name "
+	// rather than auto-submitting. A skill whose name is already taken by a
+	// built-in command, extension command or prompt template is shadowed at
+	// dispatch time, so it is left out of the popup and logged.
+	if ic, ok := m.input.(*InputComponent); ok && len(opts.SkillItems) > 0 {
+		ic.commands = appendSkillCommands(ic.commands, opts.SkillItems)
 	}
 
 	m.stream = NewStreamComponent(width, opts.ModelName)
@@ -1540,6 +1560,9 @@ func (m *AppModel) AddStartupMessageToScrollList() {
 		names := make([]string, len(m.skillItems))
 		for i, si := range m.skillItems {
 			names[i] = si.Name
+			if strings.HasPrefix(si.Source, "mcp:") {
+				names[i] += " (" + si.Source + ")"
+			}
 		}
 		pairs = append(pairs, [2]string{"skills", strings.Join(names, ", ")})
 	}
@@ -2140,6 +2163,7 @@ func (m *AppModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshToolNames()
 		m.refreshMCPToolCount()
 		m.refreshMCPPrompts()
+		m.refreshSkillItems()
 		// Extension handlers may print, so they run off the Update goroutine.
 		m.extEvents.dispatch(m.emitMCPToolsReady)
 		return m, nil
@@ -2800,6 +2824,11 @@ func (m *AppModel) renderStatusBar() string {
 	}
 	if m.modelMode != "" {
 		middleParts = append(middleParts, veryMuted.Render("mode: "+m.modelMode))
+	}
+	// The session's goal is ambient context, like the model: it stays up
+	// while the loop works and names the state when it stops.
+	if indicator := m.goalIndicator(); indicator != "" {
+		middleParts = append(middleParts, indicator)
 	}
 	if m.getStatusBarEntries != nil {
 		for _, e := range m.getStatusBarEntries() {
@@ -3739,6 +3768,8 @@ func (m *AppModel) handleSlashCommand(sc *commands.SlashCommand, args string) te
 		return m.handleModelModeCommand(args)
 	case "/jobs":
 		m.handleJobsCommand(strings.Fields(args))
+	case "/goal":
+		return m.handleGoalCommand(args)
 	case "/cancel-job":
 		m.handleCancelJobCommand(strings.Fields(args))
 	case "/subagents":
@@ -4118,7 +4149,7 @@ func (m *AppModel) refreshPromptTemplates() {
 }
 
 // refreshSkillItems reloads skill items from the provider callback and
-// updates the autocomplete entries. Called on ContentReloadEvent.
+// updates the autocomplete entries, including an open slash popup.
 func (m *AppModel) refreshSkillItems() {
 	if m.getSkillItems == nil {
 		return
@@ -4135,6 +4166,10 @@ func (m *AppModel) refreshSkillItems() {
 			}
 		}
 		ic.commands = appendSkillCommands(kept, newItems)
+		if ic.showPopup && !ic.fileMode && !ic.argMode && !ic.emojiMode {
+			ic.filtered = FuzzyMatchCommands(ic.textarea.Value(), ic.commands)
+			ic.selected = 0
+		}
 	}
 }
 
@@ -4180,19 +4215,12 @@ func (m *AppModel) refreshExtensionItems() {
 }
 
 // formatSkillDescription returns the autocomplete description for a skill.
-// Project-local skills are tagged so the user can see where a skill came
-// from; user-level skills (the common case) are shown without a prefix. Name
-// collisions are already resolved at load time (project wins), so a bare
-// name is never ambiguous.
+// Label project and remote skills, but leave user skills unmarked.
 func formatSkillDescription(s SkillItem) string {
-	desc := s.Description
-	if s.Source == "project" {
-		if desc == "" {
-			return "(project)"
-		}
-		return "(project) " + desc
+	if s.Source == "project" || strings.HasPrefix(s.Source, "mcp:") {
+		return strings.TrimSpace("(" + s.Source + ") " + s.Description)
 	}
-	return desc
+	return s.Description
 }
 
 // refreshMCPPrompts reloads MCP prompts from the provider callback and
@@ -5855,6 +5883,11 @@ func (m *AppModel) handleResumeCommand() tea.Cmd {
 // This gives the user visual context of the conversation when resuming or
 // importing a session. Call this after switchSession succeeds.
 func (m *AppModel) renderSessionHistory() {
+	// A goal belongs to its session: re-read the indicator whenever the
+	// transcript is rebuilt (resume, fork, new, undo), before the snapshot
+	// check, because a session-less app has no goal either.
+	m.refreshGoalState()
+
 	if _, ok := m.appCtrl.SessionSnapshot(); !ok {
 		// No session to render from — leave the transcript untouched rather
 		// than blanking a conversation the session layer knows nothing about
@@ -5891,6 +5924,18 @@ func (m *AppModel) renderSessionHistory() {
 	for _, msg := range history {
 		switch msg.Role {
 		case message.RoleUser:
+			// Goal-injected messages: the kickoff shows as one notice row,
+			// continuations and reminders stay in the model context only.
+			if strings.HasPrefix(msg.Source, "goal-") {
+				if msg.Source == goal.SourceKickoff && strings.TrimSpace(msg.Description) != "" {
+					notice, createdAt := msg.Description, msg.CreatedAt
+					item := NewThemedMessageItem(generateMessageID(), "system", notice, func() string {
+						return m.renderer.RenderSystemMessage("◎ "+notice, createdAt).Content
+					})
+					m.messages = append(m.messages, item)
+				}
+				continue
+			}
 			text := strings.TrimSpace(msg.Content())
 			if text != "" {
 				createdAt := msg.CreatedAt
@@ -6857,6 +6902,11 @@ func (m *AppModel) handleKeyPress(msg tea.KeyPressMsg, cmds []tea.Cmd, previewCl
 			}
 		}
 		if !intercepted {
+			// Runtime MCP changes need not send a startup event. Read the
+			// live catalog when the user starts a new slash query.
+			if msg.Text == "/" {
+				m.refreshSkillItems()
+			}
 			updated, cmd := m.input.Update(msg)
 			m.input, _ = updated.(inputComponentIface)
 			cmds = append(cmds, cmd)
@@ -7456,6 +7506,36 @@ func (m *AppModel) handleAppMessage(msg tea.Msg, cmds []tea.Cmd) (tea.Model, tea
 		m.setAgentState(stateInput)
 		m.printSystemMessage(fmt.Sprintf("Compaction failed: %v", msg.Err))
 
+	case app.GoalUpdatedEvent:
+		previous := m.goalState
+		// Read the authoritative state rather than trusting the event's
+		// snapshot: a newer command may have landed between the event being
+		// sent and this update being processed, and the snapshot must not
+		// overwrite it.
+		if m.appCtrl != nil {
+			m.refreshGoalState()
+		} else {
+			m.goalState = msg.State
+		}
+		if msg.Notice != "" {
+			m.printSystemMessage("◎ " + msg.Notice)
+		}
+		// Toast the loop-driven transitions the user did not ask for: the
+		// goal was met or paused while the session was working.
+		if previous != nil && m.goalState != nil && previous.Status != m.goalState.Status {
+			switch m.goalState.Status {
+			case goal.StatusComplete:
+				cmds = append(cmds, m.showToastFor("goal", "Goal met"))
+			case goal.StatusPaused:
+				cmds = append(cmds, m.showToastFor("goal", "Goal paused"))
+			}
+		}
+		// A cleared goal closes its sheet.
+		if m.goalState == nil && m.sheet != nil && m.sheet.isGoal {
+			m.sheet = nil
+		}
+		m.layoutDirty = true
+
 	case app.ModelChangedEvent:
 		// Extension changed the model — update display name in status bar
 		// and message attribution.
@@ -7508,6 +7588,11 @@ func (m *AppModel) handleAppMessage(msg tea.Msg, cmds []tea.Cmd) (tea.Model, tea
 	case app.ContentReloadEvent:
 		// Prompt templates or skills changed on disk — refresh from providers.
 		m.refreshPromptTemplates()
+		if m.reloadSkills != nil {
+			if err := m.reloadSkills(); err != nil {
+				log.Warn("failed to reload skills", "err", err)
+			}
+		}
 		m.refreshSkillItems()
 		m.notify("", "Prompts and skills reloaded.")
 

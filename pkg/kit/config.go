@@ -7,105 +7,29 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/mark3labs/kit/internal/config"
-	"github.com/mark3labs/kit/internal/core"
+
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
-// defaultSystemPromptHead is the built-in default system prompt up to and
-// including the "Available tools:" line. The tool lines themselves are
-// generated from the enabled core tools (see defaultSystemPromptWithTools);
-// defaultSystemPrompt assembles head + a representative static list + tail so
-// that the constant stays a single self-contained string for identity checks.
-const defaultSystemPromptHead = `You are an expert coding assistant operating inside kit, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.
+// defaultSystemPrompt is the built-in system prompt shared by the CLI and SDK
+// when no custom prompt is configured. Tool definitions, not this text,
+// describe the capabilities available for a request.
+const defaultSystemPrompt = `You are an expert coding assistant operating inside kit, a coding agent harness. You help users with coding tasks.
 
-Available tools:
-`
-
-// defaultSystemPromptTail is everything after the tool list: the note about
-// MCP/extension tools and the fixed guidelines. It is shared by the static
-// default and every dynamically generated tool list.
-const defaultSystemPromptTail = `
-In addition to the tools above, you may have access to other custom tools from MCP servers and extensions.
+Available capabilities are described by the tools provided for the current request. Use only those tools and follow their descriptions and schemas. If a necessary capability is unavailable, explain the limitation instead of inventing or repeatedly attempting an unavailable tool call.
 
 Guidelines:
-- Prefer grep/find/ls tools over shell for file exploration (faster, respects .gitignore)
-- Use read to examine files before editing
-- Use edit for precise changes (old text must match exactly, including whitespace)
-- Use write only for new files or complete rewrites
-- When summarizing your actions, output plain text directly - do NOT use cat or the shell tool to display what you did
+- Prefer dedicated file exploration capabilities when available
+- Inspect existing content before changing it
+- Prefer precise edits for targeted changes
+- Reserve full-file replacement for new files or complete rewrites
+- Report results directly in your response rather than through a tool
 - Be concise in your responses
 - Show file paths clearly when working with files`
-
-// defaultSystemPrompt is the built-in default system prompt composed with the
-// default core tool set. It is the identity value used to detect whether the
-// user replaced the built-in prompt (see buildSystemPrompt): whenever the
-// configured system prompt equals this constant, Kit regenerates the
-// "Available tools" block from the tools actually enabled, so a tool removed
-// via exclude-core-tools is not advertised as available.
-//
-// NOTE: Keep the representative list below in sync with core.DefaultCoreToolNames.
-const defaultSystemPrompt = defaultSystemPromptHead + `- read: Read file or directory contents (supports pagination via offset/limit)
-- write: Create or overwrite files
-- edit: Make surgical edits to files (find exact text and replace)
-- shell: Execute commands through the configured shell (bash by default), with timeout support
-- grep: Search file contents using regex patterns (respects .gitignore)
-- find: Search for files by glob pattern (respects .gitignore)
-- ls: List directory contents` + defaultSystemPromptTail
-
-// defaultSystemPromptWithTools renders the built-in default prompt with the
-// "Available tools" block generated from toolList, the names of the enabled
-// core tools. Each line is "- name: summary", where summary is the tool's own
-// first sentence from its real description, so the list cannot drift from the
-// tools the agent actually registers. An empty toolList falls back to the
-// default core tool set.
-func defaultSystemPromptWithTools(toolList []string) string {
-	if len(toolList) == 0 {
-		toolList = core.DefaultCoreToolNames()
-	}
-	var b strings.Builder
-	b.WriteString(defaultSystemPromptHead)
-	for _, name := range toolList {
-		fmt.Fprintf(&b, "- %s: %s\n", name, coreToolSummary(name))
-	}
-	b.WriteString(defaultSystemPromptTail)
-	return b.String()
-}
-
-// coreToolSummary returns a one-line summary of a core tool: the first
-// sentence of the tool's real description, or the tool name when the tool
-// cannot be constructed or its description is empty.
-func coreToolSummary(name string) string {
-	tools := core.ListedTools([]string{name})
-	if len(tools) == 0 {
-		return "Available."
-	}
-	desc := strings.TrimSpace(tools[0].Info().Description)
-	if desc == "" {
-		return "Available."
-	}
-	return firstSentence(desc)
-}
-
-// firstSentence returns the text up to the first sentence-ending period: a
-// period followed by a space, a newline, or the end of the string. Tool
-// descriptions are the only input, and none begin with an abbreviation
-// ("e.g.", "i.e.", "St."), so this simple rule is exact for them.
-func firstSentence(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] != '.' {
-			continue
-		}
-		if i+1 >= len(s) || s[i+1] == ' ' || s[i+1] == '\n' {
-			return strings.TrimSpace(s[:i+1])
-		}
-	}
-	return strings.TrimSpace(s)
-}
 
 // sdkDefaultMaxTokens is the last-resort ceiling applied when the SDK caller
 // has not configured max-tokens via Options, env, config, or a per-model
@@ -162,7 +86,7 @@ func InitConfig(configFile string, debug bool) error {
 // [InitConfigWithOptions].
 type ConfigInitOptions struct {
 	// ConfigFile is an explicit config file path. Empty means search the
-	// default locations (working directory, then home directory).
+	// default locations (project, XDG global, then legacy home config).
 	ConfigFile string
 
 	// Debug prints warnings about missing configs to stderr.
@@ -170,8 +94,8 @@ type ConfigInitOptions struct {
 
 	// Bare skips config discovery in the current working directory, so a
 	// project-local .kit.yml cannot contribute settings — most importantly
-	// mcpServers, which spawn processes, and system-prompt. The home
-	// directory config is still loaded, as are KIT_* environment overrides.
+	// mcpServers, which spawn processes, and system-prompt. Both XDG and
+	// legacy home configs still load, as do KIT_* environment overrides.
 	// An explicit ConfigFile is always honoured.
 	Bare bool
 }
@@ -215,8 +139,18 @@ func initConfig(v *viper.Viper, configFile string, debug, bare, createDefault bo
 		return loadConfigWithEnvSubstitution(v, configFile)
 	}
 
-	// Give first-time CLI users a template to edit (create default if none found).
-	if createDefault {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("error finding home directory: %w", err)
+	}
+	xdgPath, err := findConfigFileWithBase(xdgConfigDir(home), "kit", true)
+	if err != nil {
+		return err
+	}
+
+	// Keep the legacy first-run template, but do not create a redundant
+	// global file when the user already has an XDG config.
+	if createDefault && xdgPath == "" {
 		if err := config.EnsureConfigExists(); err != nil {
 			if debug {
 				fmt.Fprintf(os.Stderr, "Warning: Could not create default config file: %v\n", err)
@@ -224,70 +158,41 @@ func initConfig(v *viper.Viper, configFile string, debug, bare, createDefault bo
 		}
 	}
 
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("error finding home directory: %w", err)
-	}
-
-	// Current directory has higher priority than the user config dirs. Bare
-	// mode drops the working directory entirely so an unfamiliar project
-	// cannot inject settings simply because Kit was started inside it.
-	//
-	// Viper's ReadInConfig loads only the FIRST file it finds. A project
-	// .kit.yml therefore used to hide the user configs completely: every
-	// key in the user files (customModels, mcpServers, model, ...) was lost.
-	// When several files exist we now load and deep-merge them instead,
-	// lowest priority first, with the higher-priority file winning per key.
-	//
-	// The user config comes from the XDG user config dir
-	// ($XDG_CONFIG_HOME/kit/kit.*, non-hidden name, or ~/.config/kit when
-	// XDG_CONFIG_HOME is unset) when it exists, else the legacy
-	// ~/.kit.* fallback. The project .kit.* sits above both. paths holds
-	// every existing file in ascending priority: home, XDG, project.
-	var paths []string
-	if p := findConfigFile(home); p != "" {
-		paths = append(paths, p)
-	}
-	if p := findConfigFileNamed(configUserDir(home), "kit"); p != "" {
-		paths = append(paths, p)
-	}
+	// Sources are ordered from lowest to highest priority. Retain the first
+	// occurrence of a path so starting in HOME cannot promote its legacy
+	// config above the XDG layer. Bare mode never probes the project.
+	candidates := []string{findConfigFile(home), xdgPath}
 	if !bare {
-		if p := findConfigFile("."); p != "" {
-			paths = append(paths, p)
-		}
+		candidates = append(candidates, findConfigFile("."))
 	}
-
-	// Started inside the home directory: the project probe and the home
-	// probe point at the same file. Drop the duplicate, no merge.
-	if len(paths) > 1 {
-		unique := []string{}
-		for _, p := range paths {
-			if slices.ContainsFunc(unique, func(u string) bool { return sameFile(p, u) }) {
-				continue
+	var paths []string
+	for _, path := range candidates {
+		if path == "" {
+			continue
+		}
+		duplicate := false
+		for _, existing := range paths {
+			if sameFile(path, existing) {
+				duplicate = true
+				break
 			}
-			unique = append(unique, p)
 		}
-		paths = unique
+		if !duplicate {
+			paths = append(paths, path)
+		}
 	}
 
-	if len(paths) >= 2 {
-		if err := mergeConfigFiles(v, paths); err != nil {
-			return err
-		}
-		return nil
-	}
-
-	loadedPath := ""
-	if len(paths) == 1 {
-		loadedPath = paths[0]
-	}
-	if loadedPath == "" {
+	switch len(paths) {
+	case 0:
 		if debug {
-			fmt.Fprintf(os.Stderr, "No config file found in current directory, XDG config, or home directory\n")
+			fmt.Fprintf(os.Stderr, "No config file found in current, XDG, or home directory\n")
 		}
 		return nil
+	case 1:
+		return loadConfigWithEnvSubstitution(v, paths[0])
+	default:
+		return mergeConfigFiles(v, paths...)
 	}
-	return loadConfigWithEnvSubstitution(v, loadedPath)
 }
 
 // configExts lists the config file extensions findConfigFile probes, in the
@@ -297,41 +202,46 @@ func initConfig(v *viper.Viper, configFile string, debug, bare, createDefault bo
 var configExts = []string{"json", "yaml", "yml"}
 
 // findConfigFile returns the absolute path of the first existing
-// base.{json,yaml,yml} file in dir, or "" when the directory holds none.
-// home and project configs use the hidden ".kit" base; the XDG user config
-// dir uses the non-hidden "kit" base (see configUserDir).
-func findConfigFileNamed(dir, base string) string {
-	if dir == "" {
-		return ""
-	}
-	for _, ext := range configExts {
-		p := filepath.Join(dir, base+"."+ext)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			if abs, err := filepath.Abs(p); err == nil {
-				return abs
-			}
-			return p
-		}
-	}
-	return ""
-}
-
-// findConfigFile returns the first existing .kit.{json,yaml,yml} file in dir.
+// .kit.{json,yaml,yml} file in dir, or "" when the directory holds none.
 func findConfigFile(dir string) string {
-	return findConfigFileNamed(dir, ".kit")
+	// Preserve legacy discovery's treatment of inaccessible candidates.
+	path, _ := findConfigFileWithBase(dir, ".kit", false)
+	return path
 }
 
-// configUserDir returns the XDG-style user config directory for Kit:
-// $XDG_CONFIG_HOME/kit when set, otherwise $HOME/.config/kit. It returns the
-// empty string only when no user config directory can be determined.
-func configUserDir(home string) string {
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "kit")
-	}
-	if home == "" {
-		return ""
+// xdgConfigDir uses the same XDG-style fallback on every platform.
+func xdgConfigDir(home string) string {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Join(dir, "kit")
 	}
 	return filepath.Join(home, ".config", "kit")
+}
+
+// findConfigFileWithBase probes supported extensions for basename in dir.
+// strict reports filesystem failures; legacy discovery skips failed candidates.
+func findConfigFileWithBase(dir, basename string, strict bool) (string, error) {
+	for _, ext := range configExts {
+		p := filepath.Join(dir, basename+"."+ext)
+		st, err := os.Stat(p)
+		if os.IsNotExist(err) || (err != nil && !strict) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("error inspecting config file %q: %w", p, err)
+		}
+		if st.IsDir() {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			if !strict {
+				return p, nil
+			}
+			return "", fmt.Errorf("error resolving config file %q: %w", p, err)
+		}
+		return abs, nil
+	}
+	return "", nil
 }
 
 // sameFile reports whether two config paths point at the same file.
@@ -350,46 +260,34 @@ func sameFile(a, b string) bool {
 	return filepath.Clean(absA) == filepath.Clean(absB)
 }
 
-// mergeConfigFiles loads the config files in paths into v and deep-merges
-// them. paths lists files in ascending priority: each later file overlays the
-// accumulated result, so the highest-priority file wins per key: nested maps
-// merge recursively, every other value (scalars, lists) is replaced whole.
-// Environment substitution runs on each file before the merge. KIT_* env
-// overrides keep working because the merged document goes through v.ReadConfig,
-// and env variables still win over file values at read time.
-func mergeConfigFiles(v *viper.Viper, paths []string) error {
-	mapsByFile := make([]map[string]any, len(paths))
-	for i, p := range paths {
-		m, err := parseConfigFileMap(p)
+// mergeConfigFiles loads sources in ascending priority. Nested maps merge,
+// scalars and lists replace, and MCP entries replace whole. Each file gets
+// environment substitution before merging; KIT_* overrides still win at read time.
+func mergeConfigFiles(v *viper.Viper, paths ...string) error {
+	var merged map[string]any
+	keySources := make(map[string]string)
+	for _, path := range paths {
+		source, err := parseConfigFileMap(path)
 		if err != nil {
 			return err
 		}
-		mapsByFile[i] = m
-	}
-
-	// Viper lowercases every key when it reads a config. Lowercase every
-	// map before the merge so key matching is deterministic when the files
-	// spell the same key differently (e.g. "baseUrl" vs "baseurl").
-	merged := mapsByFile[0]
-	for i := 1; i < len(mapsByFile); i++ {
-		merged = deepMergeMaps(insensitiviseMap(merged), insensitiviseMap(mapsByFile[i]))
+		// Match Viper's case-insensitive keys before merging.
+		normalized := insensitiviseMap(source)
+		merged = deepMergeMaps(merged, normalized)
+		for key := range normalized {
+			keySources[key] = path
+		}
 	}
 	data, err := yaml.Marshal(merged)
 	if err != nil {
 		return fmt.Errorf("error merging config files: %w", err)
 	}
 
-	// Record the base directory per top-level key: a value inherited from
-	// the home file keeps resolving relative paths against the home
-	// directory, while a project value resolves against the project
-	// directory. SetConfigPath(overlay) is the fallback for keys with no
-	// recorded file and resets stale per-key entries.
-	overlay := paths[len(paths)-1]
-	config.SetConfigPath(overlay)
-	for i, m := range mapsByFile {
-		for k := range m {
-			config.SetConfigPathForKey(k, paths[i])
-		}
+	// The highest source is the fallback; each top-level key keeps the
+	// directory of its latest defining source. Reset stale per-key entries.
+	config.SetConfigPath(paths[len(paths)-1])
+	for key, path := range keySources {
+		config.SetConfigPathForKey(key, path)
 	}
 
 	v.SetConfigType("yaml")

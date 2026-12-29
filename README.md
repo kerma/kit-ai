@@ -226,6 +226,30 @@ Stopping the current turn does not cancel admitted background work. Use
 `/cancel-job` to stop that work. Exiting Kit cancels remaining jobs.
 Jobs are held in memory and do not resume after a restart.
 
+### Goals
+
+`/goal <objective>` sets a session goal. Kit keeps the agent working toward
+it across turns until a reviewer judges the goal met, blocked, or stalled:
+
+- When a turn ends and the goal is still active, a reviewer checks the
+  conversation against the objective. If it is not met yet, the agent gets a
+  continuation prompt and keeps working. Continuations stay out of the
+  transcript; the kickoff shows as one notice row.
+- The status bar shows `◎ goal` while the goal works, `◎ goal paused`, or
+  `◎ goal met`.
+- Bare `/goal` opens the goal sheet, where `p`, `r`, and `x` pause, resume,
+  or clear the goal. `/goal pause`, `/goal resume`, and `/goal clear` do the
+  same from the keyboard. A quoted objective (`/goal "fix the tests"`) sets
+  the same goal as an unquoted one.
+- A goal pauses after 3 rounds in a row without progress, after 50 rounds,
+  when the server restarts, when you stop the agent, or when the reviewer
+  is blocked on you. It resumes with `/goal resume`.
+- Goals belong to their session: they are stored next to the session file,
+  survive compaction and restarts (paused, never silently resumed), and
+  forks start without one.
+
+Goals work in the interactive TUI only; headless runs ignore them.
+
 
 ## Configuration
 
@@ -233,9 +257,27 @@ Kit looks for configuration in the following locations (in order of priority):
 
 1. CLI flags
 2. Environment variables (with `KIT_` prefix)
-3. `./.kit.yml` / `./.kit.yaml` / `./.kit.json` (project-local)
-4. `$XDG_CONFIG_HOME/kit/kit.yml` / `kit.yaml` / `kit.json` (global, non-hidden name in the XDG config dir; defaults to `~/.config/kit/` when `XDG_CONFIG_HOME` is unset)
-5. `~/.kit.yml` / `~/.kit.yaml` / `~/.kit.json` (legacy global fallback)
+3. `./.kit.json` / `./.kit.yaml` / `./.kit.yml` (project-local)
+4. `$XDG_CONFIG_HOME/kit/kit.json` / `kit.yaml` / `kit.yml` (XDG global)
+5. `~/.kit.json` / `~/.kit.yaml` / `~/.kit.yml` (legacy global)
+
+When `XDG_CONFIG_HOME` is empty or unset, the XDG directory is
+`$HOME/.config/kit`. A nonempty value replaces that fallback on all platforms.
+Within each directory, Kit selects one file: JSON before YAML before YML.
+
+Kit merges all discovered files, including both global files: project settings
+win over XDG settings, which win over legacy home settings. Nested maps combine;
+lists and scalars replace. A same-named MCP server replaces the lower-priority
+server definition whole, so fields from different definitions do not mix.
+Relative config paths use the directory of the file that defined the top-level key.
+
+`--config` (SDK: `WithConfigFile`) loads only the named file, without discovery or
+template creation. `--bare` skips project config but loads both global sources.
+SDK `SkipConfig` / `Isolated` skips all config files; `KIT_*` overrides still apply.
+
+You can create the XDG file yourself. Kit does not create or migrate it. On first
+CLI use, Kit creates a commented `~/.kit.yml` template only when neither global
+source exists. SDK initialization never creates a global config file.
 
 ### Basic Configuration
 
@@ -355,6 +397,11 @@ mcpServers:
     url: "https://builds.mcp.example.com"
     tasksMode: always  # async task execution — see MCP Tasks below
 ```
+
+Kit automatically discovers skills from connected MCP servers. It adds the
+server name as a prefix to each skill name but does not install the skills
+locally. Use `disableSkills`, `allowedSkills`, or `excludedSkills` to control
+[skill discovery for each server](www/pages/configuration.md#mcp-skills).
 
 ## CLI Reference
 

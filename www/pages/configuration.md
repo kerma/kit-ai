@@ -10,11 +10,28 @@ Kit looks for configuration in the following locations, in order of priority:
 
 1. CLI flags
 2. Environment variables (with `KIT_` prefix)
-3. `./.kit.yml` / `./.kit.yaml` / `./.kit.json` (project-local)
-4. `$XDG_CONFIG_HOME/kit/kit.yml` / `kit.yaml` / `kit.json` (global, non-hidden name in the XDG config dir; defaults to `~/.config/kit/` when `XDG_CONFIG_HOME` is unset)
-5. `~/.kit.yml` / `~/.kit.yaml` / `~/.kit.json` (legacy global fallback)
+3. `./.kit.json` / `./.kit.yaml` / `./.kit.yml` (project-local)
+4. `$XDG_CONFIG_HOME/kit/kit.json` / `kit.yaml` / `kit.yml` (XDG global)
+5. `~/.kit.json` / `~/.kit.yaml` / `~/.kit.yml` (legacy global)
 
-When both a project-local and a global config file exist, Kit loads and merges both. Keys resolve per key: the project-local file wins. Map keys such as `customModels` and `mcpServers` combine, so a model defined globally stays visible in a project that has its own config file. Lists and scalar values are replaced whole, not merged. An MCP server with the same name in both files is an exception at entry level: the project definition replaces the global one whole, so no fields mix between two server definitions.
+When `XDG_CONFIG_HOME` is empty or unset, the XDG directory is
+`$HOME/.config/kit`. A nonempty value replaces that fallback on all platforms.
+Within each directory, Kit selects one file: JSON before YAML before YML.
+
+Kit merges all discovered files, including both global files: project settings
+win over XDG settings, which win over legacy home settings. Nested maps such as
+`customModels` combine; lists and scalars replace. A same-named MCP server replaces
+the lower-priority server definition whole, so fields from different definitions
+do not mix. Relative config paths use the directory of the file that defined the
+top-level key.
+
+`--config` (SDK: `WithConfigFile`) loads only the named file, without discovery or
+template creation. `--bare` skips project config but loads both global sources.
+SDK `SkipConfig` / `Isolated` skips all config files; `KIT_*` overrides still apply.
+
+You can create the XDG file yourself. Kit does not create or migrate it. On first
+CLI use, Kit creates a commented `~/.kit.yml` template only when neither global
+source exists. SDK initialization never creates a global config file.
 
 ## Basic configuration
 
@@ -61,6 +78,11 @@ stream: true
 | `skill` | list | — | Explicit skill files or directories to load (disables auto-discovery) |
 | `skills-dir` | string | — | Scan this directory directly for skills (overrides auto-discovery; not treated as a parent of `.agents`/`.kit`) |
 | `skill-disable` | list | — | Skill names to hide from the model catalog (still usable via `/<name>`) |
+
+The built-in system prompt relies on the supplied tool definitions rather than
+promising a fixed tool list. Excluding core tools does not require a replacement
+`system-prompt`. Custom prompts remain the author's responsibility: Kit does not
+rewrite them when tools are filtered.
 
 ## Model-specific reasoning levels
 
@@ -166,6 +188,9 @@ absent-name error behavior, see [Dynamic MCP servers](/sdk/overview#dynamic-mcp-
 | `url` | string | URL for remote servers |
 | `allowedTools` | list | Whitelist of tool names to expose |
 | `excludedTools` | list | Blacklist of tool names to hide |
+| `disableSkills` | bool | Set to `true` to skip skill discovery for this server. The default is `false`. |
+| `allowedSkills` | list | Expose only the specified skills from this server. |
+| `excludedSkills` | list | Hide the specified skills from this server. |
 | `noOAuth` | bool | Skip OAuth for this server (for public servers that don't require auth) |
 | `headers` | list of strings | HTTP headers to attach to every request, each as a `"Key: Value"` string. Values support env-substitution: `${env://VAR}` or `${env://VAR:-default}`. |
 | `tasksMode` | string | When to augment `tools/call` with MCP task metadata: `auto` (default — only when the server advertises task support), `never`, or `always`. See [MCP tasks](#mcp-tasks-long-running-tools). |
@@ -175,6 +200,36 @@ A legacy format with `transport`, `args`, and `env` fields is also supported; `h
 For a one-off server without a config file, pass `--mcp 'name=command args...'`
 or `--mcp 'name=https://... -H "Key: Value"'` on the command line. See
 [CLI flags](/cli/flags#one-off-mcp-servers).
+
+### MCP skills
+
+Kit automatically discovers skills when it connects to an MCP server that
+provides them. Discovery adds skills to the catalog. It does not activate
+or install them on your machine.
+
+Use the original skill names from the server in `.kit.yml`, without the
+server prefix. Use either `allowedSkills` or `excludedSkills` for a server,
+not both. These settings are separate from the tool filters.
+
+```yaml
+mcpServers:
+  docs:
+    type: remote
+    url: "https://docs.example.com/mcp"
+    allowedSkills: ["style-guide", "release-notes"]
+  builds:
+    type: remote
+    url: "https://builds.example.com/mcp"
+    excludedSkills: ["deploy"]
+  search:
+    type: remote
+    url: "https://search.example.com/mcp"
+    disableSkills: true
+```
+
+Kit adds the server name as a prefix so you can distinguish skills with the
+same name. To [activate an MCP skill](/cli/commands#mcp-skills), use the full
+name from the catalog.
 
 ### MCP tasks (long-running tools)
 
