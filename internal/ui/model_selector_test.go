@@ -89,7 +89,7 @@ func TestFilterModels_UncredentialedProviderIsReachable(t *testing.T) {
 // TestModelSelector_ListsUnavailableModels checks that the selector keeps
 // models from providers without credentials and marks them disabled.
 func TestModelSelector_ListsUnavailableModels(t *testing.T) {
-	ms := NewModelSelector("", 100, 40)
+	ms := NewModelSelector("", nil, 100, 40)
 	items := ms.popup.Items()
 	if len(items) == 0 {
 		t.Skip("no models in registry")
@@ -126,5 +126,75 @@ func TestModelSelector_ListsUnavailableModels(t *testing.T) {
 	// The cursor must never rest on a disabled row when a usable row exists.
 	if enabled > 0 && items[ms.popup.Cursor()].Disabled {
 		t.Error("cursor landed on a disabled model")
+	}
+}
+
+// TestModelSelector_EnabledProvidersFilters checks that enabledProviders
+// restricts the list to the named providers, and that the empty list keeps
+// every provider.
+func TestModelSelector_EnabledProvidersFilters(t *testing.T) {
+	all := NewModelSelector("", nil, 100, 40).popup.Items()
+	if len(all) == 0 {
+		t.Skip("no models in registry")
+	}
+
+	providers := map[string]bool{}
+	for _, it := range all {
+		providers[it.Meta.(ModelEntry).Provider] = true
+	}
+	if len(providers) < 2 {
+		t.Skip("registry has a single provider; nothing to filter")
+	}
+
+	// Pick one provider that exists in the registry.
+	var want string
+	for p := range providers {
+		want = p
+		break
+	}
+
+	filtered := NewModelSelector("", []string{want}, 100, 40).popup.Items()
+	if len(filtered) == 0 {
+		t.Fatal("filtered selector is empty")
+	}
+	for _, it := range filtered {
+		if got := it.Meta.(ModelEntry).Provider; got != want {
+			t.Errorf("filtered list contains provider %q, want only %q", got, want)
+		}
+	}
+}
+
+// TestModelSelector_EnabledProvidersIsStrict checks that a provider not in
+// enabledProviders is dropped even when it is the provider of the currently
+// active model: the picker shows exactly the configured providers.
+func TestModelSelector_EnabledProvidersIsStrict(t *testing.T) {
+	all := NewModelSelector("", nil, 100, 40).popup.Items()
+	if len(all) == 0 {
+		t.Skip("no models in registry")
+	}
+
+	// Use the first provider as the current model's provider.
+	currentEntry := all[0].Meta.(ModelEntry)
+	current := currentEntry.Provider + "/" + currentEntry.ModelID
+
+	// Enabled list names a provider that does not exist, plus a second
+	// existing one if there is any, so the current provider is excluded.
+	enabled := []string{"no-such-provider-xyz"}
+	var other string
+	for _, it := range all {
+		if p := it.Meta.(ModelEntry).Provider; p != currentEntry.Provider {
+			other = p
+			break
+		}
+	}
+	if other != "" {
+		enabled = append(enabled, other)
+	}
+
+	filtered := NewModelSelector(current, enabled, 100, 40).popup.Items()
+	for _, it := range filtered {
+		if it.Meta.(ModelEntry).Provider == currentEntry.Provider {
+			t.Error("current model's provider appeared in the filtered list")
+		}
 	}
 }

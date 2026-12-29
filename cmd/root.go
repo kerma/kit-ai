@@ -1486,6 +1486,7 @@ func runInteractiveModeBubbleTea(_ context.Context, deps runModeDeps) error {
 		LoadingMessage:           snap.loadingMessage,
 		Cwd:                      cwd,
 		Shell:                    viper.GetStringSlice("shell"),
+		EnabledProviders:         viper.GetStringSlice("enabled-providers"),
 		Width:                    termWidth,
 		Height:                   termHeight,
 		ServerNames:              snap.serverNames,

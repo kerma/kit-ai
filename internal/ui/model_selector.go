@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -43,12 +44,25 @@ type ModelSelectorComponent struct {
 
 // NewModelSelector creates a model selector populated from the global
 // registry. Every known model is listed; models whose provider has no
-// credentials are dimmed and cannot be selected.
-func NewModelSelector(currentModel string, width, height int) *ModelSelectorComponent {
+// credentials are dimmed and cannot be selected. enabledProviders, when
+// non-empty, restricts the list to exactly those provider IDs. An empty
+// list keeps the historical behaviour of showing every provider.
+func NewModelSelector(currentModel string, enabledProviders []string, width, height int) *ModelSelectorComponent {
 	registry := models.GetGlobalRegistry()
 	var allModels []ModelEntry
 
+	keepProvider := func(providerID string) bool {
+		if len(enabledProviders) == 0 {
+			return true
+		}
+		return slices.Contains(enabledProviders, providerID)
+	}
+
 	for _, providerID := range registry.GetLLMProviders() {
+		if !keepProvider(providerID) {
+			continue
+		}
+
 		// Providers without credentials stay in the list but are disabled.
 		available := registry.ValidateEnvironment(providerID, "") == nil
 

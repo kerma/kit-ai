@@ -436,6 +436,11 @@ type AppModelOptions struct {
 	// ModelName is the display name of the model (e.g. "claude-sonnet-4-5").
 	ModelName string
 
+	// EnabledProviders limits the interactive model selector (/model) to the
+	// named provider IDs. Empty (the default) lists every provider in the
+	// catalog, which is the historical behaviour.
+	EnabledProviders []string
+
 	// ProviderName is the LLM provider (e.g. "anthropic", "openai").
 	// Used for the startup "Model loaded" message.
 	ProviderName string
@@ -1042,6 +1047,10 @@ type AppModel struct {
 	// modelSelector is the model selection overlay, active in stateModelSelector.
 	modelSelector *ModelSelectorComponent
 
+	// enabledProviders limits the /model picker to these provider IDs. Empty
+	// (the default) keeps the historical behaviour of listing every provider.
+	enabledProviders []string
+
 	// thinkingLevelSelector is the reasoning-effort picker, active in
 	// stateThinkingLevelSelector.
 	thinkingLevelSelector *ThinkingLevelSelectorComponent
@@ -1313,6 +1322,7 @@ func NewAppModel(appCtrl AppController, opts AppModelOptions) *AppModel {
 		shell:            opts.Shell,
 		width:            width,
 		height:           height,
+		enabledProviders: opts.EnabledProviders,
 	}
 
 	// Store extension commands for dispatch.
@@ -4836,7 +4846,7 @@ func (m *AppModel) openModelSelectorForProviderError() {
 		return
 	}
 	currentModel := m.providerName + "/" + m.modelName
-	m.modelSelector = NewModelSelector(currentModel, m.width, m.height)
+	m.modelSelector = NewModelSelector(currentModel, m.enabledProviders, m.width, m.height)
 	m.state = stateModelSelector
 }
 
@@ -4853,7 +4863,7 @@ func (m *AppModel) handleModelCommand(args string) tea.Cmd {
 	if args == "" {
 		// Open the interactive model selector.
 		currentModel := m.providerName + "/" + m.modelName
-		m.modelSelector = NewModelSelector(currentModel, m.width, m.height)
+		m.modelSelector = NewModelSelector(currentModel, m.enabledProviders, m.width, m.height)
 		m.state = stateModelSelector
 		return nil
 	}
