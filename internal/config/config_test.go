@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -160,6 +161,37 @@ func TestConfig_Validate(t *testing.T) {
 	err := config.Validate()
 	if err != nil {
 		t.Errorf("Validation failed: %v", err)
+	}
+}
+
+// TestConfig_EnabledProvidersParsing checks that the enabled-providers key
+// unmarshals from JSON and YAML, and stays nil/empty when absent (so the
+// default behaviour of listing every provider is preserved).
+func TestConfig_EnabledProvidersParsing(t *testing.T) {
+	var fromJSON Config
+	if err := json.Unmarshal([]byte(`{"enabled-providers":["openrouter","anthropic"]}`), &fromJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fromJSON.EnabledProviders, []string{"openrouter", "anthropic"}) {
+		t.Errorf("JSON parse: EnabledProviders = %v", fromJSON.EnabledProviders)
+	}
+
+	var fromYAML Config
+	if err := yaml.Unmarshal([]byte("enabled-providers:\n  - openrouter\n  - anthropic\n"), &fromYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fromYAML.EnabledProviders, []string{"openrouter", "anthropic"}) {
+		t.Errorf("YAML parse: EnabledProviders = %v", fromYAML.EnabledProviders)
+	}
+
+	// Absent key leaves the field nil — the selector treats nil and empty
+	// identically, and existing configs keep working unchanged.
+	var absent Config
+	if err := json.Unmarshal([]byte(`{"model":"anthropic/claude-sonnet-5-5"}`), &absent); err != nil {
+		t.Fatal(err)
+	}
+	if absent.EnabledProviders != nil {
+		t.Errorf("absent key: EnabledProviders = %v, want nil", absent.EnabledProviders)
 	}
 }
 

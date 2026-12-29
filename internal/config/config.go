@@ -317,6 +317,13 @@ type Config struct {
 	// Custom model definitions (under custom/ provider)
 	CustomModels map[string]CustomModelConfig `json:"customModels,omitempty" yaml:"customModels,omitempty"`
 
+	// EnabledProviders limits the model list shown in the interactive model
+	// selector (/model) to the named providers. Empty (the default) lists
+	// every provider in the catalog, which is the historical behaviour.
+	// Entries are provider IDs as used in "provider/model" strings, for
+	// example "openrouter" or "anthropic".
+	EnabledProviders []string `json:"enabled-providers,omitempty" yaml:"enabled-providers,omitempty"`
+
 	// Shell tool timeouts (in seconds). ShellTimeout sets the default
 	// per-call timeout applied when the model does not specify one (built-in
 	// default 120s). ShellMaxTimeout caps the maximum timeout a shell tool
@@ -542,6 +549,8 @@ mcpServers:
 
 # Application settings (all optional)
 # model: "anthropic/claude-sonnet-5-5"           # Default model to use
+# enabled-providers: ["openrouter"]           # Limit the /model list to these providers (provider IDs);
+                                                # empty or unset lists every provider (default behaviour)
 # decision-model: "openrouter/typesafe/jev-1.14" # Default model for extension Decide calls
 # max-steps: 10                                # Maximum agent steps (0 for unlimited)
 # max-subagents: 10                            # Maximum concurrent subagents the agent can run (0 for unlimited, -1 to disable)
